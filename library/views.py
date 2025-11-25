@@ -5,6 +5,7 @@ from .serializers import AuthorSerializer, BookSerializer, MemberSerializer, Loa
 from rest_framework.decorators import action
 from django.utils import timezone
 from .tasks import send_loan_notification
+from datetime import datetime, timedelta
 
 class AuthorViewSet(viewsets.ModelViewSet):
     queryset = Author.objects.all()
@@ -24,7 +25,8 @@ class BookViewSet(viewsets.ModelViewSet):
             member = Member.objects.get(id=member_id)
         except Member.DoesNotExist:
             return Response({'error': 'Member does not exist.'}, status=status.HTTP_400_BAD_REQUEST)
-        loan = Loan.objects.create(book=book, member=member)
+        due_date = datetime.today() + timedelta(days=14)
+        loan = Loan.objects.create(book=book, member=member, due_date=due_date)
         book.available_copies -= 1
         book.save()
         send_loan_notification.delay(loan.id)
@@ -52,3 +54,27 @@ class MemberViewSet(viewsets.ModelViewSet):
 class LoanViewSet(viewsets.ModelViewSet):
     queryset = Loan.objects.all()
     serializer_class = LoanSerializer
+
+
+    @action(detail=True, methods=['post'])
+    def extend_due_date(self, request):
+        loan_id = request.path_param.get("loan_id", None)
+        if not loan_id:
+            return Response({'error': 'Loan does not exist.'}, status=status.HTTP_400_BAD_REQUEST)
+        additional_days = request.data.get("additional_days")
+        if additional_days < 0:
+            return Response({'error': 'additional days cannot be less than zero.'}, status=status.HTTP_400_BAD_REQUEST)
+        loan_obj = Loan.objects.get(loan_id)
+
+        if loan_obj.is_returned:
+            return Response({'message': 'Book already returned!'}, status=200)
+        
+        due_date = loan_obj.due_date
+        if due_date > datetime.today():
+            return Response({'error': 'loan is already overdue.'}, status=status.HTTP_400_BAD_REQUEST)
+        loan_obj.due_date = due_date + timedelta(days=additional_days)
+        loan_obj.save()
+
+        return loan_obj
+
+
